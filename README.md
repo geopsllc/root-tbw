@@ -1,0 +1,82 @@
+# root-tbw
+
+Reward sharing for IceRoot validators, paid exactly as the network measures it.
+
+On IceRoot a validator declares its sharing terms on chain with a `SHARE_DECLARE` transaction
+(sent from your wallet): the share for voters, the interval (1 or 7 days) and the payout address.
+Consensus pays nothing. The indexer measures, interval by interval, what every voter was owed
+and what the payout address actually paid them, and the validators portal shows any shortfall.
+
+root-tbw closes that loop. After each interval it asks the indexer what every voter is owed
+and how much the network already credits them. It then pays the difference from the payout
+address within the grace window, so the network shows no shortfall. It never declares terms
+itself, and it has no share setting of its own: the declaration decides everything.
+
+- **Split votes, handled by the network's own figures.** A voter splits a vote over 20 to 53
+  validators, and the weight that reaches you changes with their balance in every round. root-tbw
+  does not recompute that; it pays the network's `expected` figure for each voter.
+- **Exact amounts.** ROOT has 18 decimals and every amount is kept in base units. A voter is paid
+  exactly what is missing, so nothing is paid twice and nothing is left over.
+- **Safe sending.** Each transfer carries up to 256 voters. Every transaction is signed and stored
+  under its own nonce before it is sent; resending reuses the same nonce, so no voter can be paid
+  twice. A fee floor that rises gets a re-signed transaction at the same nonce.
+- **Shadow mode** checks every interval and records every payout without sending anything.
+
+## Install (Ubuntu 22.04 / 24.04 / 26.04)
+
+Run as the account that should own root-tbw (not root):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/geopsllc/root-tbw/main/install.sh | bash
+```
+
+The installer asks for the validator name, the API, an optional keep address and the payout
+memo. It also asks for the 24-word recovery phrase of the payout address your declaration names,
+which is usually the validator account itself. It then initialises the database, runs a check and
+starts the systemd service in shadow mode. Options: `--rootless`, `--from-source`,
+`--settle-open-window`, `--no-service`, `-y`. Run it again (or `root-tbw upgrade`) to upgrade.
+
+## Going live
+
+1. Declare your terms from the wallet: share, 1 or 7 days, payout address. They take effect at
+   the first interval start at least 24 hours after the block. The declaration costs 25 ROOT.
+2. Fund the payout address.
+3. Put its phrase in `~/.root-tbw/secret.toml` (`phrase = "..."`, chmod 600).
+4. Set `enabled = true` under `[payout]`, then run `root-tbw check` and `root-tbw reload`.
+
+## Commands
+
+```
+root-tbw status                    terms, current interval, sync, payouts in flight
+root-tbw intervals [ID]            intervals and how they were settled, or one voter by voter
+root-tbw voters [--all]            voters now, with what they were owed and credited
+root-tbw blocks [-n 50]            your blocks and their forger payouts
+root-tbw payouts [ID]              payout history, or one payout in detail
+root-tbw settle-now                check the ended intervals now (skips payout.delay_minutes)
+root-tbw check                     config, API, terms and secret; changes nothing
+root-tbw logs -f | start | stop | restart | reload | upgrade
+```
+
+## Config
+
+`~/.root-tbw/config.toml`; every option is in [config.example.toml](config.example.toml). The
+config holds only the API, the validator name, the memo and a few safety limits (`max_fee`,
+`min_amount`, `delay_minutes`). `keep_address` receives the rest of each interval's pool (pool −
+owed − fees) when the payout address is the validator account.
+
+## How an interval is settled
+
+See [DESIGN.md](DESIGN.md). In short, for each interval of your terms:
+
+1. It waits until the interval has ended and `delay_minutes` have passed.
+2. It reads the interval from `/validator/sharing`: pool, owed, expected and credited. Nothing
+   is paid unless the terms match the declaration, owed is the declared share of the pool, and
+   the pool equals the sum of your own blocks' forger payouts in the interval.
+3. It reads each voter's line (expected, credited) for the accounts that voted for you during the
+   interval.
+4. It pays `expected − credited` to each voter from the payout address. It waits for
+   confirmation and for the indexer to catch up, then checks again. It tops up at most twice.
+
+## License
+
+MIT

@@ -1,0 +1,47 @@
+# root-tbw configuration. Copy to ~/.root-tbw/config.toml and edit.
+#
+# The share, the interval and the payout address are NOT set here: they are your validator's
+# on-chain terms. Send a SHARE_DECLARE from your wallet; root-tbw reads it and, for every
+# interval, pays each voter exactly what the network measures as owed, from the payout address
+# the declaration names. Every setting below is checked at start-up.
+
+[network]
+# The IceRoot node API: your own node (http://127.0.0.1:17669/api on testnet) or the public
+# gateway https://api-testnet.iceroot.com/api (devnet: https://api-devnet.iceroot.com/api)
+api = "https://api-testnet.iceroot.com/api"
+# The indexer API. Default: next to `api` (/indexer/api on the gateway, port 17670 on a node)
+# indexer = "http://127.0.0.1:17670/api"
+# Requests per minute. The public gateway limits each client; 0 = no limit (your own node).
+requests_per_minute = 60
+# Confirmations before a payout transaction counts as done
+confirmations = 3
+# Seconds between checks
+poll_seconds = 30
+
+[validator]
+# Validator name (or its tice1 address)
+name = "myvalidator"
+
+[payout]
+# false = shadow mode: intervals are checked and payouts recorded, nothing is sent
+enabled = true
+# Memo on every payout transaction (public, up to 255 bytes)
+memo = "myvalidator - reward sharing"
+# Minutes to wait after an interval ends before settling it. Payments count for an interval
+# until one interval length after its end, so there is plenty of room.
+delay_minutes = 5
+# Voters owed less than this (ROOT) are not paid; the network then shows that as a shortfall
+min_amount = 0
+# Refuse to sign any transaction whose fee is above this (ROOT). A transfer to 256 voters
+# costs about 0.2 ROOT.
+max_fee = 1
+# Where the rest of each interval's pool (pool - owed to voters - fees) goes. Only used when the
+# payout address is the validator account itself. Default: it stays there.
+# keep_address = "tice1..."
+# Holds  phrase = "..."  : the 24-word recovery phrase of the payout address your declaration
+# names. Must be chmod 600. Relative to this file. A systemd credential named "secret" wins.
+secret_file = "secret.toml"
+
+[storage]
+# Folder for root-tbw.db (relative to this file)
+data_dir = "."

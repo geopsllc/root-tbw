@@ -1,0 +1,32 @@
+[package]
+name = "root-tbw"
+version = "0.1.0"
+description = "Reward sharing for IceRoot validators, paid exactly as the network measures it"
+edition = "2021"
+license-file = "LICENSE"
+publish = false
+rust-version = "1.98"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+signal-hook = "0.3"
+libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zeroize = "1"
+bip39 = "2"
+# the official IceRoot SDK (Apache-2.0): keys, addresses, transaction bytes, fee floors, signatures
+iceroot-sdk-id = { git = "https://github.com/iceroot-network/sdk-rust", rev = "eab81e8169c721581850ffa0de711d66d5f3d41a" }
+iceroot-sdk-core = { git = "https://github.com/iceroot-network/sdk-rust", rev = "eab81e8169c721581850ffa0de711d66d5f3d41a" }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
+panic = "abort"
