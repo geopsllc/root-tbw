@@ -47,7 +47,7 @@ starts the systemd service in shadow mode. Options: `--rootless`, `--from-source
 ## Commands
 
 ```
-root-tbw status                    terms, current interval, sync, payouts in flight
+root-tbw status [--json]           terms, current interval, sync, payouts in flight (--json for monitoring)
 root-tbw intervals [ID]            intervals and how they were settled, or one voter by voter
 root-tbw voters [--all]            voters now, with what they were owed and credited
 root-tbw blocks [-n 50]            your blocks and their forger payouts

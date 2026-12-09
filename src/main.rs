@@ -67,7 +67,11 @@ enum Cmd {
     /// Check the config, the API and the secret without changing anything
     Check,
     /// Terms, current interval, sync and payout state
-    Status,
+    Status {
+        /// Print it as JSON, for monitoring tools (amounts in base units, times in unix ms)
+        #[arg(long)]
+        json: bool,
+    },
     /// Intervals and how they were settled, or one interval voter by voter
     Intervals {
         /// Show this interval in detail (the ID column of the list)
@@ -171,7 +175,8 @@ fn real_main(cli: Cli) -> Result<()> {
         Cmd::Init { settle_open_window } => cmd_init(&cfg, *settle_open_window),
         Cmd::Run => cmd_run(&cli, cfg),
         Cmd::Check => cmd_check(&cfg),
-        Cmd::Status => cmd_status(&cfg),
+        Cmd::Status { json: false } => cmd_status(&cfg),
+        Cmd::Status { json: true } => cmd_status_json(&cfg),
         Cmd::Intervals { id, limit } => cmd_intervals(&cfg, *id, *limit),
         Cmd::Voters { all } => cmd_voters(&cfg, *all),
         Cmd::Blocks { limit } => cmd_blocks(&cfg, *limit),
@@ -336,6 +341,107 @@ fn cmd_status(cfg: &Config) -> Result<()> {
     if let Some(r) = db::intervals(&conn, "WHERE status NOT IN ('waiting')", 1)?.first() {
         println!("last        {} {}: expected {} ROOT, credited {} ROOT", fmt_time(me.ms(r.start_s)), r.status, fmt_root8(r.expected), fmt_root8(r.credited));
     }
+    Ok(())
+}
+
+/// `status --json`: the same facts as `status` plus the last intervals and payouts, for
+/// monitoring. Amounts are base-unit strings, times unix milliseconds. Fields are only added.
+fn cmd_status_json(cfg: &Config) -> Result<()> {
+    use serde_json::{json, Value};
+    let conn = open_db(cfg)?;
+    let me = Me::load(&conn)?;
+    let now = now_s(&conn, &me);
+    let (indexed_height, indexed_ms) = match db::get(&conn, "indexed")? {
+        Some(v) => {
+            let mut it = v.split(' ');
+            (it.next().and_then(|x| x.parse::<u64>().ok()), it.next().and_then(|x| x.parse::<i64>().ok()))
+        }
+        None => (None, None),
+    };
+    let decls = db::declarations(&conn, me.epoch_unix)?;
+    let cur = terms::current(&decls, now);
+    let terms = cur.as_ref().map(|i| {
+        json!({ "share_bp": i.share_bp, "days": i.days, "payout": i.payout, "interval_start": me.ms(i.start), "interval_end": me.ms(i.end), "window_end": me.ms(i.window_end()) })
+    });
+    let pending = terms::pending(&decls, now).map(|p| json!({ "share_bp": p.share_bp, "days": p.days, "payout": p.payout, "effective": me.ms(p.effective()) }));
+    let last_check = db::get(&conn, "last_check")?.map(|c| {
+        let mut it = c.split(' ');
+        json!({ "at": it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) * 1000, "changes": it.next().and_then(|x| x.parse::<i64>().ok()).unwrap_or(0) })
+    });
+    let count = |sql: &str| -> Result<i64> { Ok(conn.query_row(sql, [], |r| r.get(0))?) };
+    let intervals: Vec<Value> = db::intervals(&conn, "", 7)?
+        .iter()
+        .map(|r| {
+            json!({
+                "start": me.ms(r.start_s), "end": me.ms(r.end_s), "share_bp": r.share_bp, "days": r.days, "status": r.status,
+                "pool": r.pool.to_string(), "owed": r.owed.to_string(), "expected": r.expected.to_string(), "credited": r.credited.to_string(),
+                "voters": r.voters, "rounds": r.rounds, "note": r.note,
+            })
+        })
+        .collect();
+    // The validator's own blocks as root-tbw has read them.
+    let block = |r: &rusqlite::Row| -> rusqlite::Result<Value> {
+        Ok(json!({ "height": r.get::<_, i64>(0)?, "at": r.get::<_, i64>(1)?, "round": r.get::<_, i64>(2)?, "reward": r.get::<_, String>(3)?, "fee": r.get::<_, String>(4)?, "payout": r.get::<_, String>(5)? }))
+    };
+    let mut st = conn.prepare("SELECT height, ts_ms, round, reward, fee, payout FROM blocks ORDER BY height DESC LIMIT 5")?;
+    let recent_blocks: Vec<Value> = st.query_map([], block)?.collect::<rusqlite::Result<_>>()?;
+    let (in_interval, interval_payout) = match &cur {
+        Some(i) => {
+            let mut st = conn.prepare("SELECT payout FROM blocks WHERE ts_ms >= ?1 AND ts_ms < ?2")?;
+            let p: Vec<String> = st.query_map(params![me.ms(i.start), me.ms(i.end)], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            (p.len() as i64, p.iter().map(|x| db::amt(x)).sum::<u128>())
+        }
+        None => (0, 0),
+    };
+    let blocks = json!({
+        "count": count("SELECT COUNT(*) FROM blocks")?,
+        "scanned_height": db::get_i64(&conn, "last_block_height")?,
+        "in_interval": in_interval,
+        "interval_payout": interval_payout.to_string(),
+        "recent": recent_blocks,
+    });
+    // Live payouts that went through, all time.
+    let mut st = conn.prepare("SELECT total, fees FROM payouts WHERE mode='live' AND status='done'")?;
+    let done: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    let paid = json!({
+        "count": done.len(),
+        "total": done.iter().map(|d| db::amt(&d.0)).sum::<u128>().to_string(),
+        "fees": done.iter().map(|d| db::amt(&d.1)).sum::<u128>().to_string(),
+        "failed": count("SELECT COUNT(*) FROM payouts WHERE status='failed'")?,
+        "pending": count("SELECT COUNT(*) FROM payouts WHERE status='pending'")?,
+    });
+    let mut st = conn.prepare(
+        "SELECT p.id, p.created_at, p.mode, p.status, p.intervals, p.total, p.fees,
+                (SELECT COUNT(*) FROM payout_items i WHERE i.payout_id=p.id AND i.kind='voter')
+         FROM payouts p ORDER BY p.id DESC LIMIT 5",
+    )?;
+    let payouts: Vec<Value> = st
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?, "at": r.get::<_, i64>(1)? * 1000, "mode": r.get::<_, String>(2)?, "status": r.get::<_, String>(3)?,
+                "intervals": r.get::<_, String>(4)?.split(',').filter_map(|x| x.trim().parse::<i64>().ok()).map(|s| me.ms(s)).collect::<Vec<_>>(),
+                "total": r.get::<_, String>(5)?, "fees": r.get::<_, String>(6)?, "voters": r.get::<_, i64>(7)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let out = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "validator": { "name": me.name, "address": me.address, "network": me.network, "chain_id": me.chain_id },
+        "live": cfg.payout_enabled,
+        "running": db::is_locked(&cfg.data_dir),
+        "indexed": { "height": indexed_height, "at": indexed_ms },
+        "terms": terms,
+        "pending_terms": pending,
+        "last_check": last_check,
+        "settling": count("SELECT COUNT(*) FROM intervals WHERE status IN ('waiting','paying')")?,
+        "short_or_late": count("SELECT COUNT(*) FROM intervals WHERE status IN ('short','late')")?,
+        "in_flight": count("SELECT COUNT(*) FROM slots WHERE status='pending'")?,
+        "blocks": blocks,
+        "intervals": intervals,
+        "paid": paid,
+        "payouts": payouts,
+    });
+    println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
 }
 
