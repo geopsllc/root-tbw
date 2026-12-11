@@ -17,6 +17,7 @@ for v in 22.04 24.04 26.04; do
       su tbw -c "mkdir -p ~/.root-tbw && cd ~/.root-tbw && sed \"s|https://api-testnet.iceroot.com/api|https://api-devnet.iceroot.com/api|;s|name = \\\"myvalidator\\\"|name = \\\"validatoras\\\"|;s|enabled = true|enabled = false|\" /cfg/config.example.toml > config.toml && printf \"phrase = \\\"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art\\\"\n\" > secret.toml && chmod 600 secret.toml"
       su tbw -c "root-tbw --config ~/.root-tbw/config.toml init" | tail -2
       su tbw -c "root-tbw --config ~/.root-tbw/config.toml status"
+      su tbw -c "root-tbw --config ~/.root-tbw/config.toml status --json" | grep -q "\"version\"" && echo "status --json OK"
       su tbw -c "root-tbw --config ~/.root-tbw/config.toml check" 2>&1 | tail -3 || true
       root-tbw --config /home/tbw/.root-tbw/config.toml service show --user tbw > /etc/systemd/system/root-tbw.service
       systemd-analyze verify /etc/systemd/system/root-tbw.service && echo "unit OK"
