@@ -379,7 +379,7 @@ fn cmd_status_json(cfg: &Config) -> Result<()> {
             })
         })
         .collect();
-    // The validator's own blocks as root-tbw has read them.
+    // The validator's forged blocks as root-tbw has read them.
     let block = |r: &rusqlite::Row| -> rusqlite::Result<Value> {
         Ok(json!({ "height": r.get::<_, i64>(0)?, "at": r.get::<_, i64>(1)?, "round": r.get::<_, i64>(2)?, "reward": r.get::<_, String>(3)?, "fee": r.get::<_, String>(4)?, "payout": r.get::<_, String>(5)? }))
     };

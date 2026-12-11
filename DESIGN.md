@@ -46,7 +46,7 @@ Each poll the service:
    `confirmations`. One that has left the pool is resent every 180 s. If the relay shows its
    nonce used but the indexer does not show our transaction within 10 minutes, the slot is
    marked failed. A `fee_too_low` refusal gets a re-signed transaction at the same nonce.
-2. **Follows the chain** through the indexer: its own blocks (for the pool check and the
+2. **Follows the chain** through the indexer: its forged blocks (for the pool check and the
    `blocks` table), votes that name it (who could have carried weight, and from when), and every
    10 minutes the terms. Once an hour the stored voters are compared with the relay's
    `/validator/voters`. An account that is gone gets the time of the vote that dropped the
@@ -57,7 +57,7 @@ Each poll the service:
    - The interval figures come from `/validator/sharing`. Nothing is paid, and the reason is
      recorded on the interval, if the indexer's terms differ from the declaration, if its numbers
      do not add up (`owed ≠ floor(pool × bp / 10000)`, `expected > owed`), or if its pool differs
-     from the sum of root-tbw's own blocks in the interval. Before that last refusal, the blocks
+     from the sum of the validator's forged blocks in the interval. Before that last refusal, the blocks
      are read again once, in case a block was reverted since they were stored. The pool check is
      skipped only when root-tbw's block history starts inside the interval, as it can just after
      `init`.
@@ -95,7 +95,7 @@ SQLite (`root-tbw.db`, WAL). Amounts are decimal text in base units (they exceed
 
 | Table | Holds |
 |---|---|
-| `blocks` | own blocks: height, time, reward, fee, forger payout |
+| `blocks` | forged blocks: height, time, reward, fee, forger payout |
 | `voters` | every account whose vote named the validator: first vote, departure |
 | `terms` | the declarations |
 | `intervals` | per interval: terms, the network's pool / owed / expected / credited, status, payout rounds |

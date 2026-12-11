@@ -48,7 +48,7 @@ impl Me {
     }
 }
 
-/// Days of own blocks read at init (enough to check the pool of a weekly interval and its window).
+/// Days of forged blocks read at init (enough to check the pool of a weekly interval and its window).
 const BLOCK_DAYS: u64 = 15;
 /// Blocks per day at 8 s.
 const BLOCKS_PER_DAY: u64 = 10_800;
@@ -112,7 +112,7 @@ pub struct StepResult {
 }
 
 impl Sync<'_> {
-    /// Read new own blocks and votes up to the indexed tip.
+    /// Read new forged blocks and votes up to the indexed tip.
     pub fn step(&mut self, verbose: bool) -> Result<StepResult> {
         let st = self.api.indexer_status()?;
         if st.chain_id != self.me.chain_id || st.genesis != self.me.genesis {
@@ -122,7 +122,7 @@ impl Sync<'_> {
         let last_v = db::get_i64(self.conn, "last_vote_height")?.unwrap_or(0) as u64;
         if st.height > last_b {
             if verbose && st.height - last_b > 1000 {
-                crate::info!("reading own blocks {}..{}", last_b + 1, st.height);
+                crate::info!("reading forged blocks {}..{}", last_b + 1, st.height);
             }
             let blocks = self.api.own_blocks(&self.me.name, last_b + 1, st.height)?;
             let tx = self.conn.transaction()?;
@@ -390,7 +390,7 @@ pub fn plan(cfg: &Config, api: &mut Api, conn: &Connection, me: &Me, due: &[Inte
                 let p = local_pool(conn, me, r.start_s, r.end_s)?.unwrap_or(0);
                 if p != m.pool {
                     return Err(refuse(conn, format!(
-                        "interval {}: own blocks add up to {} ROOT, the indexer's pool is {} ROOT; nothing paid",
+                        "interval {}: forged blocks add up to {} ROOT, the indexer's pool is {} ROOT; nothing paid",
                         fmt_time(me.ms(r.start_s)),
                         fmt_root(p),
                         fmt_root(m.pool)
@@ -622,7 +622,7 @@ mod tests {
         let e = plan(&cfg(), &mut api, &c, &me0(), &due).unwrap_err().to_string();
         assert!(e.contains("nothing paid"), "{e}");
         let r = db::interval(&c, 1_728_000).unwrap().unwrap();
-        assert!(r.checked_at > 0 && r.note.unwrap().contains("own blocks add up to 0 ROOT, the indexer's pool is 5.32 ROOT"));
+        assert!(r.checked_at > 0 && r.note.unwrap().contains("forged blocks add up to 0 ROOT, the indexer's pool is 5.32 ROOT"));
     }
 
     #[test]

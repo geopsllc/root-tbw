@@ -11,7 +11,7 @@ pub const CHAIN: &str = "iceroot";
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
--- the validator's own blocks (for the tables and to check the network's pool figure)
+-- the validator's forged blocks (for the tables and to check the network's pool figure)
 CREATE TABLE IF NOT EXISTS blocks (
   height INTEGER PRIMARY KEY,
   id TEXT NOT NULL,

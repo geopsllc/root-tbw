@@ -71,7 +71,7 @@ See [DESIGN.md](DESIGN.md). In short, for each interval of your terms:
 1. It waits until the interval has ended and `delay_minutes` have passed.
 2. It reads the interval from `/validator/sharing`: pool, owed, expected and credited. Nothing
    is paid unless the terms match the declaration, owed is the declared share of the pool, and
-   the pool equals the sum of your own blocks' forger payouts in the interval.
+   the pool equals the sum of your forged blocks' forger payouts in the interval.
 3. It reads each voter's line (expected, credited) for the accounts that voted for you during the
    interval.
 4. It pays `expected − credited` to each voter from the payout address. It waits for
