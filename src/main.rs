@@ -266,6 +266,9 @@ fn cmd_check(cfg: &Config) -> Result<()> {
             println!("keep        payout.keep_address is ignored: the payout address is not the validator account, so it receives no rewards");
         } else {
             println!("keep        what voters are not owed (pool - owed - fees) goes to {}", cfg.keep_address);
+            if cfg.sweep {
+                println!("sweep       every payout also sends all beyond what voters are still owed to {}", cfg.keep_address);
+            }
         }
     }
     if cfg.payout_enabled {

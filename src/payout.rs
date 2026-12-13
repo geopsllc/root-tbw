@@ -19,6 +19,27 @@ const USED_GRACE_SECS: i64 = 600;
 /// The pool's limit of transactions per submission.
 const SUBMIT_MAX: usize = 40;
 
+/// payout.sweep: what the payer may send to keep_address beyond `plan`'s voter payments (before
+/// fees), or None when sweeping does not apply (no keep_address, sweep off, the payer is not the
+/// validator account) or root-tbw cannot tell what its voters are still owed.
+fn sweep_amount(cfg: &Config, conn: &Connection, me: &Me, payer: &str, balance: u128, plan: &Plan) -> Result<Option<u128>> {
+    if !cfg.sweep || cfg.keep_address.is_empty() || payer != me.address {
+        return Ok(None);
+    }
+    let now_s = me.proto(chrono::Utc::now().timestamp_millis());
+    let mut paying: BTreeMap<i64, u128> = plan.intervals.iter().map(|s| (*s, 0)).collect();
+    for per in plan.due.values() {
+        for (s, a) in per {
+            *paying.entry(*s).or_default() += a;
+        }
+    }
+    let Some(reserve) = crate::engine::reserve(conn, me, now_s, &paying)? else {
+        crate::info!("sweep: root-tbw's block history does not cover every unsettled interval yet; only the intervals' keep is sent");
+        return Ok(None);
+    };
+    Ok(Some(balance.saturating_sub(plan.total_due()).saturating_sub(reserve)))
+}
+
 /// The outputs of a plan, merged per address, largest first. The keep (minus `fees`) is added to
 /// keep_address's output.
 pub fn outputs(cfg: &Config, plan: &Plan, fees: u128) -> Vec<(String, u128)> {
@@ -96,12 +117,16 @@ pub fn send(cfg: &Config, api: &mut Api, chain: &Chain, conn: &mut Connection, m
     let fees = api.fees()?;
     let acct = api.account(&signer.address)?;
     let nonce = acct.nonce.max(acct.mempool_nonce) + 1;
+    let mut plan = plan.clone();
+    plan.sweep = sweep_amount(cfg, conn, me, &signer.address, acct.balance, &plan)?;
+    let plan = &plan;
     let (outs, txs) = plan_fees(cfg, chain, &fees, &signer.address, nonce, plan)?;
     if outs.is_empty() {
         return Ok(None);
     }
     let fee: u128 = txs.iter().map(|c| c.1).sum();
     let total: u128 = outs.iter().map(|o| o.1).sum();
+
     if acct.balance < total + fee {
         bail!(
             "the payout address {} holds {} ROOT; this payout needs {} ROOT ({} ROOT plus {} ROOT fees). Nothing was sent",
@@ -190,7 +215,9 @@ fn intervals_text(me: &Me, plan: &Plan) -> String {
 
 fn keep_text(cfg: &Config, plan: &Plan, fee: u128) -> String {
     let k = plan.keep_total().saturating_sub(fee);
-    if k > 0 {
+    if k > 0 && plan.sweep.is_some() {
+        format!(", swept {} ROOT (all beyond what voters are still owed) to {}", fmt_root(k), cfg.keep_address)
+    } else if k > 0 {
         format!(", keep {} ROOT to {}", fmt_root(k), cfg.keep_address)
     } else {
         String::new()
@@ -349,5 +376,8 @@ mod tests {
         p.due.entry(k.clone()).or_default().insert(86400, 3);
         assert_eq!(outputs(&c, &p, 150)[0], (addr(2), 20));
         assert_eq!(outputs(&c, &p, 149).iter().find(|o| o.0 == k).unwrap().1, 4);
+        // payout.sweep: the swept amount replaces the intervals' keep
+        p.sweep = Some(1_000);
+        assert_eq!(outputs(&c, &p, 10).iter().find(|o| o.0 == k).unwrap().1, 3 + 990);
     }
 }

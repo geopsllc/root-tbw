@@ -299,6 +299,48 @@ pub fn local_pool(conn: &Connection, me: &Me, start_s: i64, end_s: i64) -> Resul
     Ok(Some(sum))
 }
 
+/// What the validator account must hold for its voters, for payout.sweep: their share of every
+/// interval it pays from that root-tbw has not settled (ended or running), less what the network
+/// shows credited and what `paying` (interval start -> amount) pays now, plus the voters' share of
+/// one more block (forged but maybe not indexed yet). An interval being paid keeps what the
+/// network expects for its voters beyond that: voters left under min_amount, or ones root-tbw
+/// has not seen yet and pays in a later round. None: root-tbw cannot tell (its block history does
+/// not cover an interval), so nothing is swept.
+pub fn reserve(conn: &Connection, me: &Me, now_s: i64, paying: &BTreeMap<i64, u128>) -> Result<Option<u128>> {
+    let decls = db::declarations(conn, me.epoch_unix)?;
+    let settle_after = db::get_i64(conn, "settle_after_s")?.unwrap_or(i64::MAX);
+    let mut ivs = terms::ended(&decls, now_s);
+    ivs.extend(terms::current(&decls, now_s));
+    let mut total = 0u128;
+    let mut bp_now = 0u128;
+    for iv in ivs {
+        if iv.share_bp == 0 || iv.payout != me.address || iv.end <= settle_after || iv.window_end() <= now_s {
+            continue;
+        }
+        bp_now = bp_now.max(iv.share_bp as u128);
+        let row = db::interval(conn, iv.start)?;
+        if row.as_ref().is_some_and(|r| !matches!(r.status.as_str(), "waiting" | "paying")) {
+            continue; // settled, short, late, skipped: nothing more is paid for it
+        }
+        if let Some(paid) = paying.get(&iv.start) {
+            let r = row.as_ref().map_or((0, 0), |r| (r.expected, r.credited));
+            total += r.0.saturating_sub(r.1).saturating_sub(*paid);
+            continue;
+        }
+        let owed = match row.as_ref().filter(|r| r.pool > 0) {
+            Some(r) => r.owed,
+            None => match local_pool(conn, me, iv.start, iv.end)? {
+                Some(pool) => pool * iv.share_bp as u128 / BPS as u128,
+                None => return Ok(None),
+            },
+        };
+        total += owed.saturating_sub(row.map_or(0, |r| r.credited));
+    }
+    let last: Option<String> = conn.query_row("SELECT payout FROM blocks ORDER BY height DESC LIMIT 1", [], |r| r.get(0)).optional()?;
+    total += last.map_or(0, |p| db::amt(&p)) * bp_now / BPS as u128;
+    Ok(Some(total))
+}
+
 /// Record why an interval was not paid (shown by  root-tbw intervals ; asked again in 5 minutes).
 fn refuse(conn: &Connection, why: String, r: &mut IntervalRow) -> anyhow::Error {
     r.checked_at = db::now();
@@ -332,7 +374,7 @@ fn reread_blocks(api: &mut Api, conn: &Connection, me: &Me, start_s: i64) -> Res
 }
 
 /// One planned payment run: what each address gets, and why.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Plan {
     /// start_s of every interval the plan pays for
     pub intervals: Vec<i64>,
@@ -342,6 +384,8 @@ pub struct Plan {
     pub keep: Vec<(i64, u128)>,
     /// voters left out for being under min_amount: (address, amount)
     pub dust: Vec<(String, u128)>,
+    /// payout.sweep: what goes to keep_address before fees, in place of the intervals' keep
+    pub sweep: Option<u128>,
 }
 
 impl Plan {
@@ -352,7 +396,7 @@ impl Plan {
         self.due.keys().map(|a| self.voter_total(a)).sum()
     }
     pub fn keep_total(&self) -> u128 {
-        self.keep.iter().map(|k| k.1).sum()
+        self.sweep.unwrap_or_else(|| self.keep.iter().map(|k| k.1).sum())
     }
 }
 
@@ -658,6 +702,33 @@ mod tests {
         db::set(&c, "await_height", "500").unwrap();
         let p = plan(&cfg(), &mut api, &c, &me0(), &due).unwrap();
         assert_eq!(p.total_due(), 1_064_000_000_000_000_000 - 339_400_000_000_000_000);
+    }
+
+    #[test]
+    fn reserve_keeps_what_voters_are_still_owed() {
+        let url = mock(["239400000000000000", "100000000000000000", "0"]);
+        let c = conn();
+        let due = setup(&c);
+        // interval 20: 5.32 ROOT (plus a block before it); the running interval 21: 1 ROOT so far
+        add_blocks(&c, &[(1, 1_700_000, 9), (2, 1_730_000, 1_710_000_000_000_000_000), (3, 1_760_000, 1_900_000_000_000_000_000), (4, 1_800_000, 1_710_000_000_000_000_000), (5, 1_814_500, crate::config::ROOT)]);
+        let now = 1_815_000;
+        // 20% of 5.32 (interval 20, nothing credited) + 20% of 1 (interval 21) + 20% of the last block
+        let none = BTreeMap::new();
+        assert_eq!(reserve(&c, &me0(), now, &none).unwrap(), Some(1_064_000_000_000_000_000 + 2 * 200_000_000_000_000_000));
+        // being paid in full now: interval 20 needs nothing more
+        let mut api = Api::new(&url, &url, 0);
+        let p = plan(&cfg(), &mut api, &c, &me0(), &due).unwrap();
+        let paying: BTreeMap<i64, u128> = [(1_728_000, p.total_due())].into();
+        assert_eq!(reserve(&c, &me0(), now, &paying).unwrap(), Some(2 * 200_000_000_000_000_000));
+        // paid in part (a voter root-tbw has not seen yet): the rest stays reserved
+        let part: BTreeMap<i64, u128> = [(1_728_000, p.total_due() - 19_700_000_000_000_000)].into();
+        assert_eq!(reserve(&c, &me0(), now, &part).unwrap(), Some(19_700_000_000_000_000 + 2 * 200_000_000_000_000_000));
+        // a settled interval holds nothing back
+        c.execute("UPDATE intervals SET status='settled' WHERE start_s=1728000", []).unwrap();
+        assert_eq!(reserve(&c, &me0(), now, &none).unwrap(), Some(2 * 200_000_000_000_000_000));
+        // no block history covering the running interval: cannot tell
+        c.execute("DELETE FROM blocks", []).unwrap();
+        assert_eq!(reserve(&c, &me0(), now, &none).unwrap(), None);
     }
 
     #[test]

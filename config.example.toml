@@ -38,6 +38,11 @@ max_fee = 1
 # Where the rest of each interval's pool (pool - owed to voters - fees) goes. Only used when the
 # payout address is the validator account itself. Default: it stays there.
 # keep_address = "tice1..."
+# With a keep_address: every payout also sweeps the validator account clean, sending everything
+# beyond what its voters are still owed (ended and running intervals) and the fees to
+# keep_address. A validator account cannot vote, so the funds are better off there. false: only
+# each interval's keep is sent.
+sweep = true
 # Holds  phrase = "..."  : the 24-word recovery phrase of the payout address your declaration
 # names. Must be chmod 600. Relative to this file. A systemd credential named "secret" wins.
 secret_file = "secret.toml"

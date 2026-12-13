@@ -60,6 +60,8 @@ struct RawPayout {
     memo: String,
     #[serde(default)]
     keep_address: Option<String>,
+    #[serde(default = "yes")]
+    sweep: bool,
     #[serde(default)]
     min_amount: Option<toml::Value>,
     #[serde(default)]
@@ -77,7 +79,7 @@ fn default_delay() -> u64 {
 }
 impl Default for RawPayout {
     fn default() -> Self {
-        RawPayout { enabled: true, memo: String::new(), keep_address: None, min_amount: None, max_fee: None, delay_minutes: default_delay(), secret_file: None }
+        RawPayout { enabled: true, memo: String::new(), keep_address: None, sweep: true, min_amount: None, max_fee: None, delay_minutes: default_delay(), secret_file: None }
     }
 }
 
@@ -103,6 +105,9 @@ pub struct Config {
     pub memo: String,
     /// where the keep (pool minus what the voters are owed, minus fees) is sent; empty: it stays
     pub keep_address: String,
+    /// with a keep_address: send everything the validator account holds beyond what its voters
+    /// are still owed (and the fees) to keep_address, not just each interval's keep
+    pub sweep: bool,
     /// base units; voters owed less are not paid (the network shows them as a shortfall)
     pub min_amount: u128,
     /// base units: the highest fee one transaction may cost
@@ -253,6 +258,7 @@ impl Config {
             payout_enabled: p.enabled,
             memo: p.memo.trim().to_string(),
             keep_address,
+            sweep: p.sweep,
             min_amount,
             max_fee,
             delay_minutes: p.delay_minutes,
@@ -356,6 +362,8 @@ memo = "myvalidator - reward sharing"
         assert_eq!(c.validator, "myvalidator");
         assert_eq!(c.indexer, "https://api-testnet.iceroot.com/indexer/api");
         assert!(c.keep_address.is_empty());
+        assert!(c.sweep);
+        assert!(!parse(&BASE.replace("[payout]", "[payout]\nsweep = false")).unwrap().sweep);
     }
 
     #[test]
