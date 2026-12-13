@@ -124,7 +124,10 @@ impl Sync<'_> {
             if verbose && st.height - last_b > 1000 {
                 crate::info!("reading forged blocks {}..{}", last_b + 1, st.height);
             }
+            self.api.mark();
             let blocks = self.api.own_blocks(&self.me.name, last_b + 1, st.height)?;
+            // an answer made at a lower height than the status said: only that far is read
+            let upto = self.api.seen_at().map_or(st.height, |h| h.min(st.height));
             let tx = self.conn.transaction()?;
             for b in &blocks {
                 tx.execute(
@@ -132,14 +135,16 @@ impl Sync<'_> {
                     params![b.height as i64, b.id, b.ts_ms, b.round as i64, b.reward.to_string(), b.total_fee.to_string(), b.forger_payout.to_string()],
                 )?;
             }
-            db::set(&tx, "last_block_height", &st.height.to_string())?;
+            db::set(&tx, "last_block_height", &upto.max(last_b).to_string())?;
             tx.commit()?;
         }
         if st.height > last_v {
             if verbose && last_v == 0 {
                 crate::info!("reading the vote history that names {}", self.me.name);
             }
+            self.api.mark();
             let votes = self.api.votes_for(&self.me.name, last_v + 1, st.height)?;
+            let upto = self.api.seen_at().map_or(st.height, |h| h.min(st.height));
             let tx = self.conn.transaction()?;
             for v in &votes {
                 if !v.entries.iter().any(|(n, bp)| *n == self.me.name && *bp > 0) {
@@ -151,7 +156,7 @@ impl Sync<'_> {
                     params![v.voter, v.ts_ms, v.height as i64],
                 )?;
             }
-            db::set(&tx, "last_vote_height", &st.height.to_string())?;
+            db::set(&tx, "last_vote_height", &upto.max(last_v).to_string())?;
             tx.commit()?;
         }
         db::set(self.conn, "indexed", &format!("{} {}", st.height, st.ts_ms))?;
@@ -358,8 +363,16 @@ pub fn plan(cfg: &Config, api: &mut Api, conn: &Connection, me: &Me, due: &[Inte
     if due.is_empty() {
         return Ok(plan);
     }
-    // the network's figures for the interval as a whole
+    // The network's figures for the interval as a whole. Every answer must be made at or above
+    // the height of our last payout, or its "credited" may not include it yet.
+    let floor = db::get_i64(conn, "await_height")?.unwrap_or(0).max(0) as u64;
+    let lagging = |api: &Api| api.seen_at().is_some_and(|h| h < floor);
+    api.mark();
     let measured = api.sharing(&me.name, None, 16)?;
+    if lagging(api) {
+        crate::info!("the indexer answered from block {}, below our last payout at {floor}; checking again later", api.seen_at().unwrap_or(0));
+        return Ok(Plan::default());
+    }
     let find = |m: &[Measured], s: i64| m.iter().find(|x| me.proto(x.start_ms) == s).cloned();
     let mut open: Vec<IntervalRow> = Vec::new();
     for r in due {
@@ -443,6 +456,10 @@ pub fn plan(cfg: &Config, api: &mut Api, conn: &Connection, me: &Me, due: &[Inte
     let mut found: HashMap<i64, (u128, i64)> = HashMap::new();
     for a in &candidates {
         let lines = api.sharing(&me.name, Some(a), 16)?;
+        if lagging(api) {
+            crate::info!("the indexer answered from block {}, below our last payout at {floor}; checking again later", api.seen_at().unwrap_or(0));
+            return Ok(Plan::default());
+        }
         for r in &open {
             let Some(l) = find(&lines, r.start_s).and_then(|m| m.voter) else { continue };
             if l.expected == 0 {
@@ -548,7 +565,7 @@ mod tests {
                 let out = if path.ends_with("/network/list") {
                     serde_json::json!({ "network_identifiers": [{ "blockchain": "iceroot", "network": "devnet" }] })
                 } else {
-                    serde_json::json!({ "intervals": [iv], "total_count": 1 })
+                    serde_json::json!({ "block_identifier": { "index": 500, "hash": "h" }, "intervals": [iv], "total_count": 1 })
                 };
                 let o = out.to_string();
                 let _ = write!(c, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{o}", o.len());
@@ -623,6 +640,24 @@ mod tests {
         assert!(e.contains("nothing paid"), "{e}");
         let r = db::interval(&c, 1_728_000).unwrap().unwrap();
         assert!(r.checked_at > 0 && r.note.unwrap().contains("forged blocks add up to 0 ROOT, the indexer's pool is 5.32 ROOT"));
+    }
+
+    #[test]
+    fn plan_waits_for_an_indexer_answer_above_the_last_payout() {
+        // the mock indexer answers from block 500; our last payout confirmed at 600: its
+        // "credited" may not include that payout yet, so nothing is planned (or written)
+        let url = mock(["239400000000000000", "100000000000000000", "0"]);
+        let mut api = Api::new(&url, &url, 0);
+        let c = conn();
+        let due = setup(&c);
+        db::set(&c, "await_height", "600").unwrap();
+        let p = plan(&cfg(), &mut api, &c, &me0(), &due).unwrap();
+        assert!(p.intervals.is_empty() && p.due.is_empty());
+        assert_eq!(db::interval(&c, 1_728_000).unwrap().unwrap().checked_at, 0);
+        // once the answer is at or above it, the interval is planned as usual
+        db::set(&c, "await_height", "500").unwrap();
+        let p = plan(&cfg(), &mut api, &c, &me0(), &due).unwrap();
+        assert_eq!(p.total_due(), 1_064_000_000_000_000_000 - 339_400_000_000_000_000);
     }
 
     #[test]

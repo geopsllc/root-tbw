@@ -50,9 +50,11 @@ Each poll the service:
    `blocks` table), votes that name it (who could have carried weight, and from when), and every
    10 minutes the terms. Once an hour the stored voters are compared with the relay's
    `/validator/voters`. An account that is gone gets the time of the vote that dropped the
-   validator.
+   validator. Every indexer answer says the block it was made at; when that is below the height
+   asked for (an instance behind the gateway lagging), only that far counts as read.
 3. **Settles intervals.** It waits while a transaction is in flight, or while the indexer has
-   not reached the last payout's block. Ended intervals inside their window and past
+   not reached the last payout's block, and it uses no `/validator/sharing` answer made below
+   that block, whose `credited` might not include the payout yet. Ended intervals inside their window and past
    `delay_minutes` are due; each is asked about at most once every 5 minutes.
    - The interval figures come from `/validator/sharing`. Nothing is paid, and the reason is
      recorded on the interval, if the indexer's terms differ from the declaration, if its numbers

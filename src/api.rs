@@ -67,6 +67,9 @@ pub struct Api {
     agent: ureq::Agent,
     pace: Pace,
     pub requests: u64,
+    /// Lowest height an indexer answer was made at since `mark()`: an instance behind the
+    /// gateway can answer from an older height than the indexer's status said.
+    seen_at: Option<u64>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -218,7 +221,18 @@ impl Api {
             agent,
             pace: Pace::new(requests_per_minute),
             requests: 0,
+            seen_at: None,
         }
+    }
+
+    /// Start tracking the heights indexer answers were made at.
+    pub fn mark(&mut self) {
+        self.seen_at = None;
+    }
+
+    /// The lowest height an indexer answer was made at since `mark()` (None: no answer said).
+    pub fn seen_at(&self) -> Option<u64> {
+        self.seen_at
     }
 
     /// The network this relay serves ("testnet", "devnet"), named in every request.
@@ -284,7 +298,13 @@ impl Api {
     fn call(&mut self, relay: bool, route: &str, mut body: Value) -> Result<Value> {
         let n = self.network()?;
         body["network_identifier"] = json!({ "blockchain": "iceroot", "network": n });
-        self.raw(relay, route, body)
+        let v = self.raw(relay, route, body)?;
+        if !relay {
+            if let Some(h) = v["block_identifier"]["index"].as_u64() {
+                self.seen_at = Some(self.seen_at.map_or(h, |s| s.min(h)));
+            }
+        }
+        Ok(v)
     }
 
     /// Every page of a search (newest first). Pinned with `max_block` so that blocks indexed
