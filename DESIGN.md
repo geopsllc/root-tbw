@@ -73,6 +73,12 @@ Each poll the service:
    - Voters below `min_amount` are left out.
    - **Keep:** if `keep_address` is set and P is the validator account, the interval's
      `pool − owed`, minus fees, goes to it once, merged into its voter output if it also votes.
+     With `sweep` (default on), that output is instead the account's balance minus this
+     payout's voter payments, minus the fees, minus a reserve: for every unsettled interval paid
+     from the account (ended or running), the voters' share less what the network shows
+     credited (for an interval being paid, what the network expects beyond this payout), plus
+     the voters' share of one more block not indexed yet. If the block history cannot cover an
+     interval, only the keep is sent.
    - **Live mode:** transfers of up to 256 outputs, each within `max_fee`, are signed for
      consecutive nonces of P and stored before they are sent. **Shadow mode:** the payout is
      only recorded.

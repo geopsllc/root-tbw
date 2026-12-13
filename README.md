@@ -62,7 +62,9 @@ root-tbw logs -f | start | stop | restart | reload | upgrade
 `~/.root-tbw/config.toml`; every option is in [config.example.toml](config.example.toml). The
 config holds only the API, the validator name, the memo and a few safety limits (`max_fee`,
 `min_amount`, `delay_minutes`). `keep_address` receives the rest of each interval's pool (pool −
-owed − fees) when the payout address is the validator account.
+owed − fees) when the payout address is the validator account. With `sweep` (on by default),
+every payout sends it everything the validator account holds beyond what voters are still owed,
+since a validator account cannot vote.
 
 ## How an interval is settled
 
