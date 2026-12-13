@@ -75,7 +75,7 @@ fn yes() -> bool {
     true
 }
 fn default_delay() -> u64 {
-    5
+    0
 }
 impl Default for RawPayout {
     fn default() -> Self {

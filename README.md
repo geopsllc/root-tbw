@@ -58,7 +58,7 @@ root-tbw intervals [ID]            intervals and how they were settled, or one v
 root-tbw voters [--all]            voters now, with what they were owed and credited
 root-tbw blocks [-n 50]            your blocks and their forger payouts
 root-tbw payouts [ID]              payout history, or one payout in detail
-root-tbw settle-now                check the ended intervals now (skips payout.delay_minutes)
+root-tbw settle-now                check the ended intervals now (skips payout.delay_minutes, not finality)
 root-tbw check                     config, API, terms and secret; changes nothing
 root-tbw logs -f | start | stop | restart | reload | upgrade
 ```
@@ -76,7 +76,8 @@ since a validator account cannot vote.
 
 See [DESIGN.md](DESIGN.md). In short, for each interval of your terms:
 
-1. It waits until the interval has ended and `delay_minutes` have passed.
+1. It waits until a block at or after the interval's end is final and indexed, so no block can be
+   added to the interval any more, plus `delay_minutes` (default 0).
 2. It reads the interval from `/validator/sharing`: pool, owed, expected and credited. Nothing
    is paid unless the terms match the declaration, owed is the declared share of the pool, and
    the pool equals the sum of your forged blocks' forger payouts in the interval.

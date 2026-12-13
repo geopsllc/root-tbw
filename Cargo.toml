@@ -1,6 +1,6 @@
 [package]
 name = "root-tbw"
-version = "0.1.4"
+version = "0.1.5"
 description = "Reward sharing for IceRoot validators, paid exactly as the network measures it"
 edition = "2021"
 license-file = "LICENSE"

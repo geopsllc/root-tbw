@@ -36,7 +36,7 @@ Day to day:
   root-tbw voters [--all]            voters now, with what they were owed and credited
   root-tbw blocks [-n 50]            your last blocks and their forger payouts
   root-tbw payouts [ID]              payout history, or one payout in detail
-  root-tbw settle-now                check the ended intervals now (skips payout.delay_minutes)
+  root-tbw settle-now                check the ended intervals now (skips payout.delay_minutes, not finality)
   root-tbw reload                    re-read the config after editing it
   root-tbw upgrade [--check]         install the newest release (keeps config, secret, data)
 
@@ -689,7 +689,10 @@ fn cmd_run(cli: &Cli, mut cfg: Config) -> Result<()> {
             if (r.height as i64) < db::get_i64(&conn, "await_height")?.unwrap_or(0) {
                 return Ok(()); // the indexer has not reached our last payout yet
             }
-            let now = me.proto(r.ts_ms);
+            // an interval is complete once a block at or after its end is final (no block can be
+            // added to it any more) and the indexer has read that far
+            let (_, final_ms) = api.finalized()?;
+            let now = me.proto(r.ts_ms.min(final_ms));
             let mut cfg_now = cfg.clone();
             if force {
                 cfg_now.delay_minutes = 0;

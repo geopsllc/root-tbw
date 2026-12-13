@@ -55,7 +55,9 @@ Each poll the service:
 3. **Settles intervals.** It waits while a transaction is in flight, or while the indexer has
    not reached the last payout's block, and it uses no `/validator/sharing` answer made below
    that block, whose `credited` might not include the payout yet. Ended intervals inside their window and past
-   `delay_minutes` are due; each is asked about at most once every 5 minutes.
+   `delay_minutes` are due, where "now" is the earlier of the indexer's height and the relay's
+   last final block (`finalized_height`): an interval is only settled once a block at or after
+   its end is final and indexed; each is asked about at most once every 5 minutes.
    - The interval figures come from `/validator/sharing`. Nothing is paid, and the reason is
      recorded on the interval, if the indexer's terms differ from the declaration, if its numbers
      do not add up (`owed ≠ floor(pool × bp / 10000)`, `expected > owed`), or if its pool differs

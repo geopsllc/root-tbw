@@ -368,6 +368,16 @@ impl Api {
         Ok((v["current_block_identifier"]["index"].as_u64().unwrap_or(0), v["current_block_timestamp"].as_i64().unwrap_or(0)))
     }
 
+    /// The relay's last final block (BFT finality): (height, block time ms).
+    pub fn finalized(&mut self) -> Result<(u64, i64)> {
+        let v = self.call(true, "/network/status", json!({}))?;
+        let h = v["metadata"]["finalized_height"].as_u64().ok_or_else(|| anyhow!("no finalized_height in /network/status"))?;
+        let b = self.call(true, "/block", json!({ "block_identifier": { "index": h } }))?;
+        let b = if b.get("block").is_some() { &b["block"] } else { &b };
+        let ts = b["timestamp"].as_i64().ok_or_else(|| anyhow!("no timestamp for block {h}"))?;
+        Ok((h, ts))
+    }
+
     pub fn indexer_status(&mut self) -> Result<IndexerStatus> {
         let v = self.call(false, "/indexer/status", json!({}))?;
         Ok(IndexerStatus {

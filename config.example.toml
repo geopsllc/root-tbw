@@ -27,9 +27,10 @@ name = "myvalidator"
 enabled = true
 # Memo on every payout transaction (public, up to 255 bytes)
 memo = "myvalidator - reward sharing"
-# Minutes to wait after an interval ends before settling it. Payments count for an interval
-# until one interval length after its end, so there is plenty of room.
-delay_minutes = 5
+# An interval is settled once a block at or after its end is final (BFT finality, about 12
+# minutes on testnet) and indexed. Extra minutes to wait after that; payments count for an
+# interval until one interval length after its end, so there is plenty of room.
+delay_minutes = 0
 # Voters owed less than this (ROOT) are not paid; the network then shows that as a shortfall
 min_amount = 0
 # Refuse to sign any transaction whose fee is above this (ROOT). A transfer to 256 voters
