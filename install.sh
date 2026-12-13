@@ -31,6 +31,7 @@ NETWORK="IceRoot testnet"
 API_PUBLIC=https://api-testnet.iceroot.com/api
 API_PUBLIC_RATE=60                # the public gateway limits each client
 API_LOCAL=http://127.0.0.1:17669/api
+NET_ID=testnet                    # network_identifier.network
 # ------------------------------------------------------------------------------------------------
 
 usage() {
@@ -207,8 +208,31 @@ CFG="$DIR/config.toml"
 SECRET="$DIR/secret.toml"
 mkdir -p "$DIR"
 chmod 700 "$DIR"
+# The indexer URL root-tbw derives from a node API (the same rule as its default_indexer).
+indexer_for() {
+  local a=${1%/}
+  case "$a" in
+    *iceroot.com*/indexer/api) echo "$a" ;;
+    *iceroot.com*/api) echo "${a%/api}/indexer/api" ;;
+    *:17669*) echo "${a/:17669/:17670}" ;;
+    *:27669*) echo "${a/:27669/:27670}" ;;
+    *:7669*) echo "${a/:7669/:7670}" ;;
+    *) echo "$a" ;;
+  esac
+}
+# Does the indexer that belongs to node API $1 answer? (any HTTP answer: something serves it)
+indexer_answers() {
+  local code
+  code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d "{\"network_identifier\":{\"blockchain\":\"iceroot\",\"network\":\"$NET_ID\"}}" "$(indexer_for "$1")/indexer/status" 2>/dev/null) || true
+  [ -n "$code" ] && [ "$code" != 000 ]
+}
 toml_str() { local s=$1; s=${s//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
 
+# written while a fresh install runs, removed once its database is initialised: a config left
+# by a run that never got that far is replaced, not kept
+PENDING="$DIR/.install-pending"
+[ -f "$PENDING" ] && [ -f "$CFG" ] && { say "replacing $CFG: the install that wrote it did not finish"; rm -f "$CFG"; }
 UPGRADE=0
 if [ -f "$CFG" ]; then
   UPGRADE=1
@@ -224,8 +248,19 @@ else
   echo "    The share, the interval and the payout address come from your validator's declaration"
   echo "    (SHARE_DECLARE, sent from your wallet); they are not asked here."
   ask V_NAME "Validator name" "${TBW_VALIDATOR:-myvalidator}"
-  if curl -fsS -m 3 -o /dev/null -X POST -H 'content-type: application/json' -d '{}' "$API_LOCAL/network/list" 2>/dev/null; then api_default=$API_LOCAL; else api_default=$API_PUBLIC; fi
-  ask V_API "Node API" "${TBW_API:-$api_default}"
+  # the local node only when its indexer answers too: root-tbw reads its history from the indexer
+  api_default=$API_PUBLIC
+  if curl -fsS -m 3 -o /dev/null -X POST -H 'content-type: application/json' -d '{}' "$API_LOCAL/network/list" 2>/dev/null; then
+    if indexer_answers "$API_LOCAL"; then api_default=$API_LOCAL
+    else say "the local node API answers, but no indexer at $(indexer_for "$API_LOCAL"): using the public gateway"; fi
+  fi
+  while :; do
+    ask V_API "Node API" "${TBW_API:-$api_default}"
+    indexer_answers "$V_API" && break
+    msg="no indexer answers at $(indexer_for "$V_API")/indexer/status (root-tbw needs one next to the node API)"
+    [ "$TTY" = 1 ] || die "$msg; give TBW_API a node with an indexer, or leave it empty for the public gateway"
+    echo "  $msg; give another API"
+  done
   while :; do
     ask V_KEEP "Address the rest of the pool is paid to, when the payout address is the validator account (Enter = it stays)" "${TBW_KEEP:-}"
     [ -z "$V_KEEP" ] || [[ "$V_KEEP" =~ ^tice1[02-9ac-hj-np-z]{58}$ ]] && break
@@ -245,10 +280,12 @@ else
     !m && /^memo = /                { print "memo = " ENVIRON["T_MEMO"]; m=1; next }
     !e && /^enabled = /             { print "enabled = false"; e=1; next }
     { print }' "$WORK/example.toml" > "$WORK/config.toml"
+  : > "$PENDING"
   install -m 600 "$WORK/config.toml" "$CFG"
   say "wrote $CFG (payouts in SHADOW mode: nothing is sent until you set payout.enabled = true)"
 fi
 
+NEW_SECRET=0
 if [ -f "$SECRET" ]; then
   say "keeping your secret file $SECRET"
   chmod 600 "$SECRET"
@@ -264,6 +301,7 @@ else
     say "wrote $SECRET"
   else
     ( umask 077; printf '# 24-word recovery phrase of the payout address (not the forging keys)\n# phrase = "..."\n' > "$SECRET" )
+    NEW_SECRET=1
     warn "no phrase yet: add it to $SECRET before you enable payouts"
   fi
 fi
@@ -274,8 +312,18 @@ if "$TBW" -c "$CFG" status >/dev/null 2>&1; then
   say "keeping your database"
 else
   say "initialising the database"
-  if [ "$OPEN_WINDOW" = 1 ]; then "$TBW" -c "$CFG" init --settle-open-window; else "$TBW" -c "$CFG" init; fi
+  if [ "$OPEN_WINDOW" = 1 ]; then "$TBW" -c "$CFG" init --settle-open-window; else "$TBW" -c "$CFG" init; fi || {
+    if [ -f "$PENDING" ]; then
+      # a fresh install: take back what this run made, so that running it again starts clean
+      # (a secret file that holds a phrase is never removed)
+      rm -f "$CFG" "$DIR/root-tbw.db" "$DIR/root-tbw.db-wal" "$DIR/root-tbw.db-shm" "$PENDING"
+      if [ "$NEW_SECRET" = 1 ] && ! grep -q '^[[:space:]]*phrase[[:space:]]*=' "$SECRET"; then rm -f "$SECRET"; fi
+      die "initialising the database failed (see above); the config this run wrote was removed, so run the installer again"
+    fi
+    die "initialising the database failed (see above): fix $CFG and run this installer again"
+  }
 fi
+rm -f "$PENDING"
 echo
 "$TBW" -c "$CFG" check || die "the check failed: fix $CFG and run this installer again"
 

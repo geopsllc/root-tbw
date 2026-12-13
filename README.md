@@ -36,6 +36,12 @@ which is usually the validator account itself. It then initialises the database,
 starts the systemd service in shadow mode. Options: `--rootless`, `--from-source`,
 `--settle-open-window`, `--no-service`, `-y`. Run it again (or `root-tbw upgrade`) to upgrade.
 
+root-tbw reads its history from an indexer next to the node API (port 17670 beside a node's
+17669, or `/indexer/api` on the public gateway). The installer offers the local node only when its
+indexer answers too, otherwise the public gateway, and it refuses an API without one. If the
+database cannot be initialised on a fresh install, the config that run wrote is removed again
+(a secret file with a phrase is kept), so running the installer again starts clean.
+
 ## Going live
 
 1. Declare your terms from the wallet: share, 1 or 7 days, payout address. They take effect at
