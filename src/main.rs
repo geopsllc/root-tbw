@@ -12,9 +12,9 @@ mod upgrade;
 use anyhow::{anyhow, bail, Context, Result};
 use api::Api;
 use clap::{Parser, Subcommand};
-use config::{fmt_pct, fmt_root, fmt_root8, Config};
+use config::{fmt_pct, fmt_root, fmt_root8, Config, BPS};
 use engine::{fmt_time, Me, Sync};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -383,8 +383,15 @@ fn cmd_status_json(cfg: &Config) -> Result<()> {
         })
         .collect();
     // The validator's forged blocks as root-tbw has read them.
+    // share_bp is the terms in force at the block (0 before any); voters/kept split its payout
+    // the way an interval pool is split.
     let block = |r: &rusqlite::Row| -> rusqlite::Result<Value> {
-        Ok(json!({ "height": r.get::<_, i64>(0)?, "at": r.get::<_, i64>(1)?, "round": r.get::<_, i64>(2)?, "reward": r.get::<_, String>(3)?, "fee": r.get::<_, String>(4)?, "payout": r.get::<_, String>(5)? }))
+        let at: i64 = r.get(1)?;
+        let payout: String = r.get(5)?;
+        let bp = terms::in_force(&decls, me.proto(at)).map_or(0, |d| d.share_bp) as u128;
+        let voters = db::amt(&payout) * bp / BPS as u128;
+        Ok(json!({ "height": r.get::<_, i64>(0)?, "at": at, "round": r.get::<_, i64>(2)?, "reward": r.get::<_, String>(3)?, "fee": r.get::<_, String>(4)?,
+                   "payout": payout, "share_bp": bp, "voters": voters.to_string(), "kept": (db::amt(&payout) - voters).to_string() }))
     };
     let mut st = conn.prepare("SELECT height, ts_ms, round, reward, fee, payout FROM blocks ORDER BY height DESC LIMIT 5")?;
     let recent_blocks: Vec<Value> = st.query_map([], block)?.collect::<rusqlite::Result<_>>()?;
@@ -399,6 +406,7 @@ fn cmd_status_json(cfg: &Config) -> Result<()> {
     let blocks = json!({
         "count": count("SELECT COUNT(*) FROM blocks")?,
         "scanned_height": db::get_i64(&conn, "last_block_height")?,
+        "since_height": db::get_i64(&conn, "blocks_from")?,
         "in_interval": in_interval,
         "interval_payout": interval_payout.to_string(),
         "recent": recent_blocks,
@@ -427,6 +435,15 @@ fn cmd_status_json(cfg: &Config) -> Result<()> {
             }))
         })?
         .collect::<rusqlite::Result<_>>()?;
+    // The last live payout that went through: when it was made and the highest block its transactions landed in.
+    let last_payout = conn
+        .query_row(
+            "SELECT p.created_at, (SELECT MAX(height) FROM slots s WHERE s.payout_id=p.id) FROM payouts p
+             WHERE p.mode='live' AND p.status='done' ORDER BY p.id DESC LIMIT 1",
+            [],
+            |r| Ok(json!({ "at": r.get::<_, i64>(0)? * 1000, "height": r.get::<_, Option<i64>>(1)? })),
+        )
+        .optional()?;
     let out = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "validator": { "name": me.name, "address": me.address, "network": me.network, "chain_id": me.chain_id },
@@ -443,6 +460,7 @@ fn cmd_status_json(cfg: &Config) -> Result<()> {
         "intervals": intervals,
         "paid": paid,
         "payouts": payouts,
+        "last_payout": last_payout,
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
