@@ -249,6 +249,10 @@ impl Api {
     fn raw(&mut self, relay: bool, route: &str, body: Value) -> Result<Value> {
         let url = format!("{}{route}", if relay { &self.relay } else { &self.indexer });
         let mut net_retries = [1.0f64, 3.0, 8.0, 15.0].into_iter();
+        // 502/504 from the gateway: usually one bad backend behind the load balancer, and the next
+        // request reaches a good one. Resending is safe for /transaction/submit too: it posts the
+        // same signed bytes, and a second copy is refused as already_in_pool / already_confirmed.
+        let mut gateway_retries = [0.2f64, 0.5, 1.0, 2.0, 4.0, 8.0].into_iter();
         let mut busy = 0u32;
         let mut limited = 0u32;
         loop {
@@ -268,6 +272,12 @@ impl Api {
                     let text = r.into_string().unwrap_or_default();
                     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                     let message = v.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| text.chars().take(200).collect());
+                    if code == 502 || code == 504 {
+                        if let Some(w) = gateway_retries.next() {
+                            std::thread::sleep(Duration::from_secs_f64(w));
+                            continue;
+                        }
+                    }
                     // a busy indexer (one heavy read at a time) or a node restarting: try again
                     if code == 503 || (code >= 500 && v.get("retriable").and_then(Value::as_bool) == Some(true)) {
                         busy += 1;
