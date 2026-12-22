@@ -23,7 +23,7 @@ const SUBMIT_MAX: usize = 40;
 /// fees), or None when sweeping does not apply (no keep_address, sweep off, the payer is not the
 /// validator account) or root-tbw cannot tell what its voters are still owed.
 fn sweep_amount(cfg: &Config, conn: &Connection, me: &Me, payer: &str, balance: u128, plan: &Plan) -> Result<Option<u128>> {
-    if !cfg.sweep || cfg.keep_address.is_empty() || payer != me.address {
+    if !sweeps(cfg, me, payer) {
         return Ok(None);
     }
     let now_s = me.proto(chrono::Utc::now().timestamp_millis());
@@ -38,6 +38,33 @@ fn sweep_amount(cfg: &Config, conn: &Connection, me: &Me, payer: &str, balance: 
         return Ok(None);
     };
     Ok(Some(balance.saturating_sub(plan.total_due()).saturating_sub(reserve)))
+}
+
+/// payout.sweep applies when paying from `payer`: it is on, there is a keep_address and the payer
+/// is the validator account.
+pub fn sweeps(cfg: &Config, me: &Me, payer: &str) -> bool {
+    cfg.sweep && !cfg.keep_address.is_empty() && payer == me.address
+}
+
+/// The payout address of the terms in force.
+pub fn payer_now(conn: &Connection, me: &Me) -> Result<Option<String>> {
+    let decls = db::declarations(conn, me.epoch_unix)?;
+    Ok(crate::terms::current(&decls, me.proto(chrono::Utc::now().timestamp_millis())).map(|i| i.payout))
+}
+
+/// Store about what a payout would send to keep_address now, for  status --json  (meta sweep_now:
+/// "unix-seconds amount"): the balance beyond what voters are still owed, before fees. One
+/// request. Nothing is stored when the sweep does not apply or root-tbw cannot tell.
+pub fn store_sweep_now(cfg: &Config, api: &mut Api, conn: &Connection, me: &Me) -> Result<()> {
+    let applies = payer_now(conn, me)?.is_some_and(|p| sweeps(cfg, me, &p));
+    let now_s = me.proto(chrono::Utc::now().timestamp_millis());
+    let reserve = if applies { crate::engine::reserve(conn, me, now_s, &BTreeMap::new())? } else { None };
+    let Some(reserve) = reserve else {
+        conn.execute("DELETE FROM meta WHERE key='sweep_now'", [])?;
+        return Ok(());
+    };
+    let balance = api.account(&me.address)?.balance;
+    db::set(conn, "sweep_now", &format!("{} {}", db::now(), balance.saturating_sub(reserve)))
 }
 
 /// The outputs of a plan, merged per address, largest first. The keep (minus `fees`) is added to

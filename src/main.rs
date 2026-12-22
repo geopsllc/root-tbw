@@ -444,6 +444,12 @@ fn cmd_status_json(cfg: &Config) -> Result<()> {
             |r| Ok(json!({ "at": r.get::<_, i64>(0)? * 1000, "height": r.get::<_, Option<i64>>(1)? })),
         )
         .optional()?;
+    // Stored by the running service; not valid while a payout is in flight.
+    let in_flight = count("SELECT COUNT(*) FROM slots WHERE status='pending'")?;
+    let sweep = payout::payer_now(&conn, &me)?.is_some_and(|p| payout::sweeps(cfg, &me, &p));
+    let sweep_now = db::get(&conn, "sweep_now")?
+        .filter(|_| sweep && in_flight == 0)
+        .and_then(|v| v.split_once(' ').and_then(|(t, a)| Some((t.parse::<i64>().ok()? * 1000, a.to_string()))));
     let out = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "validator": { "name": me.name, "address": me.address, "network": me.network, "chain_id": me.chain_id },
@@ -455,7 +461,10 @@ fn cmd_status_json(cfg: &Config) -> Result<()> {
         "last_check": last_check,
         "settling": count("SELECT COUNT(*) FROM intervals WHERE status IN ('waiting','paying')")?,
         "short_or_late": count("SELECT COUNT(*) FROM intervals WHERE status IN ('short','late')")?,
-        "in_flight": count("SELECT COUNT(*) FROM slots WHERE status='pending'")?,
+        "in_flight": in_flight,
+        "sweep": sweep,
+        "sweep_now": sweep_now.as_ref().map(|x| &x.1),
+        "sweep_now_at": sweep_now.as_ref().map(|x| x.0),
         "blocks": blocks,
         "intervals": intervals,
         "paid": paid,
@@ -606,10 +615,34 @@ fn cmd_payouts(cfg: &Config, id: Option<i64>, limit: usize) -> Result<()> {
 }
 
 /// How often the terms are re-read and the voter list compared with the relay's.
+const SWEEP_EVERY: Duration = Duration::from_secs(600);
 const TERMS_EVERY: Duration = Duration::from_secs(600);
 const VOTERS_EVERY: Duration = Duration::from_secs(3600);
 /// An interval that still needs paying is asked about at most this often.
 const RECHECK_SECS: i64 = 300;
+
+/// About what a payout would sweep, for  status --json : after payouts and settled intervals, else
+/// every 10 minutes. Only shown, so a failed request waits for the next time.
+fn refresh_sweep_now(cfg: &Config, api: &mut Api, conn: &Connection, me: &Me, seen: &mut Option<(String, Instant)>) -> Result<()> {
+    let in_flight = db::pending_slots(conn)?.iter().any(|s| s.status == "pending");
+    if in_flight {
+        conn.execute("DELETE FROM meta WHERE key='sweep_now'", [])?;
+    }
+    if in_flight || db::get_i64(conn, "last_block_height")?.unwrap_or(0) < db::get_i64(conn, "await_height")?.unwrap_or(0) {
+        return Ok(());
+    }
+    let key: String = conn.query_row(
+        "SELECT (SELECT COALESCE(MAX(id),0) FROM payouts) || ' ' || (SELECT COUNT(*) FROM intervals WHERE status IN ('waiting','paying'))",
+        [],
+        |r| r.get(0),
+    )?;
+    let key = format!("{key} {} {}", cfg.sweep, cfg.keep_address);
+    if !seen.as_ref().is_some_and(|(k, t)| *k == key && t.elapsed() < SWEEP_EVERY) {
+        let _ = payout::store_sweep_now(cfg, api, conn, me);
+        *seen = Some((key, Instant::now()));
+    }
+    Ok(())
+}
 
 fn cmd_run(cli: &Cli, mut cfg: Config) -> Result<()> {
     let _lock = db::lock(&cfg.data_dir)?;
@@ -642,6 +675,8 @@ fn cmd_run(cli: &Cli, mut cfg: Config) -> Result<()> {
     let mut last_terms: Option<Instant> = None;
     let mut last_voters: Option<Instant> = None;
     let mut warned_payer = String::new();
+    // the stored sweep amount: what it was worked out for, and when
+    let mut sweep_seen: Option<(String, Instant)> = None;
 
     'main: while !stop.load(Ordering::Relaxed) {
         if hup.swap(false, Ordering::Relaxed) {
@@ -757,6 +792,8 @@ fn cmd_run(cli: &Cli, mut cfg: Config) -> Result<()> {
             Ok(())
         })();
         if let Err(e) = step {
+            error!("{e:#}");
+        } else if let Err(e) = refresh_sweep_now(&cfg, &mut api, &conn, &me, &mut sweep_seen) {
             error!("{e:#}");
         }
         for _ in 0..cfg.poll_seconds {

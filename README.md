@@ -70,7 +70,8 @@ config holds only the API, the validator name, the memo and a few safety limits 
 `min_amount`, `delay_minutes`). `keep_address` receives the rest of each interval's pool (pool −
 owed − fees) when the payout address is the validator account. With `sweep` (on by default),
 every payout sends it everything the validator account holds beyond what voters are still owed,
-since a validator account cannot vote.
+since a validator account cannot vote. `status --json` shows about how much that is now, keep
+included and before fees, as `sweep_now` (updated every 10 minutes by the running service).
 
 ## How an interval is settled
 
