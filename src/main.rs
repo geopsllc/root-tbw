@@ -742,6 +742,9 @@ fn cmd_run(cli: &Cli, mut cfg: Config) -> Result<()> {
             if (r.height as i64) < db::get_i64(&conn, "await_height")?.unwrap_or(0) {
                 return Ok(()); // the indexer has not reached our last payout yet
             }
+            if !engine::unsettled(&conn, &me, me.proto(r.ts_ms))? {
+                return Ok(());
+            }
             // an interval is complete once a block at or after its end is final (no block can be
             // added to it any more) and the indexer has read that far
             let (_, final_ms) = api.finalized()?;

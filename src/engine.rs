@@ -230,6 +230,22 @@ pub fn fmt_time(ms: i64) -> String {
 
 // ---------------------------------------------------------------- intervals
 
+/// Whether an interval that ended by `tip_s` still has to be settled. Reads only the database: when
+/// false, nothing can be due and the relay need not be asked what is final.
+pub fn unsettled(conn: &Connection, me: &Me, tip_s: i64) -> Result<bool> {
+    let open: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM intervals WHERE status IN ('waiting','paying') AND end_s <= ?1)", params![tip_s], |r| r.get(0))?;
+    if open {
+        return Ok(true);
+    }
+    let settle_after = db::get_i64(conn, "settle_after_s")?.unwrap_or(i64::MAX);
+    for iv in terms::ended(&db::declarations(conn, me.epoch_unix)?, tip_s) {
+        if iv.end > settle_after && db::interval(conn, iv.start)?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Add the intervals that ended by `now_s` and that root-tbw settles; mark the ones whose
 /// receipt window passed unsettled. Returns the intervals that are due for a check.
 pub fn refresh_intervals(cfg: &Config, conn: &Connection, me: &Me, now_s: i64) -> Result<Vec<IntervalRow>> {
@@ -702,6 +718,20 @@ mod tests {
         db::set(&c, "await_height", "500").unwrap();
         let p = plan(&cfg(), &mut api, &c, &me0(), &due).unwrap();
         assert_eq!(p.total_due(), 1_064_000_000_000_000_000 - 339_400_000_000_000_000);
+    }
+
+    #[test]
+    fn finality_is_asked_only_with_an_interval_to_settle() {
+        let c = conn();
+        setup(&c); // interval 20 (1728000..1814400) is waiting, 21 runs
+        assert!(!unsettled(&c, &me0(), 1_814_399).unwrap());
+        assert!(unsettled(&c, &me0(), 1_814_400).unwrap());
+        c.execute("UPDATE intervals SET status='paying'", []).unwrap();
+        assert!(unsettled(&c, &me0(), 1_815_000).unwrap());
+        c.execute("UPDATE intervals SET status='settled'", []).unwrap();
+        assert!(!unsettled(&c, &me0(), 1_815_000).unwrap());
+        // the next interval ends: it has no row yet, and still counts
+        assert!(unsettled(&c, &me0(), 1_900_800).unwrap());
     }
 
     #[test]
