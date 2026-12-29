@@ -36,7 +36,7 @@ struct RawNetwork {
     poll_seconds: u64,
 }
 fn default_rate() -> u32 {
-    60
+    240
 }
 fn default_confirmations() -> u64 {
     3
@@ -352,7 +352,7 @@ memo = "myvalidator - reward sharing"
         assert_eq!(c.indexer, "https://api-testnet.iceroot.com/indexer/api");
         assert_eq!(c.secret_file, PathBuf::from("/tmp/x/secret.toml"));
         assert_eq!(c.max_fee, ROOT);
-        assert_eq!(c.requests_per_minute, 60);
+        assert_eq!(c.requests_per_minute, 240);
         assert!(c.payout_enabled);
     }
 

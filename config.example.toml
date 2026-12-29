@@ -11,8 +11,8 @@
 api = "https://api-testnet.iceroot.com/api"
 # The indexer API. Default: next to `api` (/indexer/api on the gateway, port 17670 on a node)
 # indexer = "http://127.0.0.1:17670/api"
-# Requests per minute. The public gateway limits each client; 0 = no limit (your own node).
-requests_per_minute = 60
+# Requests per minute. A relay allows each client 300 by default; 0 = no limit (your own node).
+requests_per_minute = 240
 # Confirmations before a payout transaction counts as done
 confirmations = 3
 # Seconds between checks
