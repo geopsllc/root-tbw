@@ -29,7 +29,7 @@ BRANCH=main
 TAG_PREFIX=v                      # releases: v0.1.0, ...
 NETWORK="IceRoot testnet"
 API_PUBLIC=https://api-testnet.iceroot.com/api
-API_PUBLIC_RATE=60                # the public gateway limits each client
+API_PUBLIC_RATE=240               # a relay allows each client 300 by default
 API_LOCAL=http://127.0.0.1:17669/api
 NET_ID=testnet                    # network_identifier.network
 # ------------------------------------------------------------------------------------------------
