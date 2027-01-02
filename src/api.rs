@@ -165,11 +165,12 @@ pub struct TermsRow {
     pub effective_s: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// One voter of an interval (/validator/sharing/voters).
+#[derive(Clone, Debug, PartialEq)]
 pub struct Line {
+    pub address: String,
     pub expected: u128,
     pub credited: u128,
-    pub shortfall: u128,
 }
 
 /// One interval of /validator/sharing.
@@ -188,7 +189,6 @@ pub struct Measured {
     pub credited: u128,
     pub shortfall: u128,
     pub snapshots: u64,
-    pub voter: Option<Line>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -541,15 +541,9 @@ impl Api {
         Ok(out)
     }
 
-    /// The network's measurement of the validator's sharing, newest interval first. With a
-    /// voter, each interval carries that voter's (expected, credited, shortfall).
-    pub fn sharing(&mut self, name: &str, voter: Option<&str>, limit: u64) -> Result<Vec<Measured>> {
-        let mut body = json!({ "validator_identifier": Self::vid(name), "limit": limit.clamp(1, 100) });
-        if let Some(a) = voter {
-            body["voter"] = json!(a);
-        }
-        let v = self.call(false, "/validator/sharing", body)?;
-        let line = |x: &Value| Line { expected: units(&x["expected"]), credited: units(&x["credited"]), shortfall: units(&x["shortfall"]) };
+    /// The network's measurement of the validator's sharing, newest interval first.
+    pub fn sharing(&mut self, name: &str, limit: u64) -> Result<Vec<Measured>> {
+        let v = self.call(false, "/validator/sharing", json!({ "validator_identifier": Self::vid(name), "limit": limit.clamp(1, 100) }))?;
         Ok(v["intervals"]
             .as_array()
             .into_iter()
@@ -567,9 +561,29 @@ impl Api {
                 credited: units(&i["credited"]),
                 shortfall: units(&i["shortfall"]),
                 snapshots: i["snapshots"].as_u64().unwrap_or(0),
-                voter: i.get("voter").filter(|x| x.is_object()).map(line),
             })
             .collect())
+    }
+
+    /// Every voter of the ended interval that starts at `start_s` (protocol seconds), also those
+    /// that moved their vote since. Indexers have this route from Heartwood 0.2.4 on.
+    pub fn sharing_voters(&mut self, name: &str, start_s: i64) -> Result<Vec<Line>> {
+        const ROUTE: &str = "/validator/sharing/voters";
+        let mut out: Vec<Line> = Vec::new();
+        let mut body = json!({ "validator_identifier": Self::vid(name), "start_seconds": start_s, "limit": 100 });
+        loop {
+            let v = self.call(false, ROUTE, body.clone()).map_err(|e| match e.downcast_ref::<ApiError>() {
+                Some(a) if a.status == 404 && !a.message.contains("validator_not_found") => e.context("the indexer cannot list an interval's voters; it needs Heartwood 0.2.4 or later"),
+                _ => e,
+            })?;
+            let rows = v["voters"].as_array().ok_or_else(|| anyhow!("no voters in the answer of {ROUTE}"))?;
+            out.extend(rows.iter().map(|r| Line { address: s(r, "address"), expected: units(&r["expected"]), credited: units(&r["credited"]) }));
+            match v["next_after"].as_str() {
+                Some(a) if !rows.is_empty() && body["after"] != a => body["after"] = json!(a),
+                Some(_) => bail!("{ROUTE}: the list does not advance"),
+                None => return Ok(out),
+            }
+        }
     }
 
     /// Where a transaction is: Some((height, confirmations)) once a block holds it.

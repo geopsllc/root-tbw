@@ -32,7 +32,7 @@ So root-tbw treats the network's figures as the truth and pays what is missing.
   (reward − donations + fee − burned fees); `owed = floor(pool × bp / 10000)`.
 - **Expected.** `expected_A = floor(owed × (1/R) × Σ_r w_{A,r} / W_r)` over the R round
   snapshots in the interval. This is where split votes, balance changes and the 5% rule enter.
-  root-tbw reads it per voter from `/validator/sharing` with `voter`.
+  root-tbw reads every voter's line from `/validator/sharing/voters` (Heartwood 0.2.4 or later).
 - **Credit.** A payment is a ROOT output of a TRANSFER from P to the voter. It counts for every
   interval whose receipt window `[s, s + 2D)` contains its block time, the oldest interval first,
   and each interval takes at most the voter's expected share. Anything beyond that is credited
@@ -47,7 +47,7 @@ Each poll the service:
    nonce used but the indexer does not show our transaction within 10 minutes, the slot is
    marked failed. A `fee_too_low` refusal gets a re-signed transaction at the same nonce.
 2. **Follows the chain** through the indexer: its forged blocks (for the pool check and the
-   `blocks` table), votes that name it (who could have carried weight, and from when), and every
+   `blocks` table), votes that name it (for the `voters` table only, payouts do not use them), and every
    10 minutes the terms. Once an hour the stored voters are compared with the relay's
    `/validator/voters`. An account that is gone gets the time of the vote that dropped the
    validator. Every indexer answer says the block it was made at; when that is below the height
@@ -66,12 +66,11 @@ Each poll the service:
      skipped only when root-tbw's block history starts inside the interval, as it can just after
      `init`.
    - `credited ≥ expected`: the interval is **settled**, and no voter needs to be asked.
-   - Otherwise every candidate voter is asked once: first vote before the interval's end, and no
-     departure before its start. Lines come back for all due intervals at once. The amount due
-     is `Σ (expected − credited)` over those intervals. One payment covers several overlapping
-     intervals correctly, because credit fills them oldest first, each up to its expected share.
-   - If the candidates' expected shares add up to less than the interval's `expected`, some
-     voter is unknown: this is logged and the vote history is read again.
+   - Otherwise all voters of each due interval are read, 100 a request, also those that moved
+     their vote since. The amount due is `Σ (expected − credited)` over those intervals. One
+     payment covers several overlapping intervals correctly, because credit fills them oldest
+     first, each up to its expected share.
+   - Nothing is paid if the lines of an interval do not add up to its `expected`.
    - Voters below `min_amount` are left out.
    - **Keep:** if `keep_address` is set and P is the validator account, the interval's
      `pool − owed`, minus fees, goes to it once, merged into its voter output if it also votes.

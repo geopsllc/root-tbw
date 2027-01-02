@@ -13,7 +13,7 @@ use crate::db::{self, IntervalRow};
 use crate::terms::{self, Interval};
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Who and where: fixed at init.
 #[derive(Clone, Debug)]
@@ -319,8 +319,7 @@ pub fn local_pool(conn: &Connection, me: &Me, start_s: i64, end_s: i64) -> Resul
 /// interval it pays from that root-tbw has not settled (ended or running), less what the network
 /// shows credited and what `paying` (interval start -> amount) pays now, plus the voters' share of
 /// one more block (forged but maybe not indexed yet). An interval being paid keeps what the
-/// network expects for its voters beyond that: voters left under min_amount, or ones root-tbw
-/// has not seen yet and pays in a later round. None: root-tbw cannot tell (its block history does
+/// network expects for its voters beyond that: voters left under min_amount. None: root-tbw cannot tell (its block history does
 /// not cover an interval), so nothing is swept.
 pub fn reserve(conn: &Connection, me: &Me, now_s: i64, paying: &BTreeMap<i64, u128>) -> Result<Option<u128>> {
     let decls = db::declarations(conn, me.epoch_unix)?;
@@ -428,7 +427,7 @@ pub fn plan(cfg: &Config, api: &mut Api, conn: &Connection, me: &Me, due: &[Inte
     let floor = db::get_i64(conn, "await_height")?.unwrap_or(0).max(0) as u64;
     let lagging = |api: &Api| api.seen_at().is_some_and(|h| h < floor);
     api.mark();
-    let measured = api.sharing(&me.name, None, 16)?;
+    let measured = api.sharing(&me.name, 16)?;
     if lagging(api) {
         crate::info!("the indexer answered from block {}, below our last payout at {floor}; checking again later", api.seen_at().unwrap_or(0));
         return Ok(Plan::default());
@@ -504,52 +503,39 @@ pub fn plan(cfg: &Config, api: &mut Api, conn: &Connection, me: &Me, due: &[Inte
         return Ok(plan);
     }
 
-    // every account that may have carried weight in one of the open intervals
-    let lo = me.ms(open.iter().map(|r| r.start_s).min().unwrap());
-    let hi = me.ms(open.iter().map(|r| r.end_s).max().unwrap());
-    let candidates: Vec<String> = {
-        let mut st = conn.prepare("SELECT address FROM voters WHERE first_ms < ?1 AND (left_ms IS NULL OR left_ms >= ?2) ORDER BY address")?;
-        let r = st.query_map(params![hi, lo], |r| r.get(0))?;
-        r.collect::<rusqlite::Result<_>>()?
-    };
-    crate::info!("checking {} voter(s) against the network for {} interval(s)", candidates.len(), open.len());
-    let mut found: HashMap<i64, (u128, i64)> = HashMap::new();
-    for a in &candidates {
-        let lines = api.sharing(&me.name, Some(a), 16)?;
+    for r in &mut open {
+        let when = fmt_time(me.ms(r.start_s));
+        let lines = api.sharing_voters(&me.name, r.start_s)?;
         if lagging(api) {
             crate::info!("the indexer answered from block {}, below our last payout at {floor}; checking again later", api.seen_at().unwrap_or(0));
             return Ok(Plan::default());
         }
-        for r in &open {
-            let Some(l) = find(&lines, r.start_s).and_then(|m| m.voter) else { continue };
-            if l.expected == 0 {
-                continue;
-            }
-            conn.execute(
+        let unique: HashSet<&str> = lines.iter().map(|l| l.address.as_str()).collect();
+        let sum: u128 = lines.iter().map(|l| l.expected).sum();
+        if unique.len() != lines.len() || sum != r.expected {
+            return Err(refuse(conn, format!(
+                "interval {when}: the indexer lists {} voter(s) with {} ROOT expected, its total is {} ROOT; nothing paid",
+                lines.len(),
+                fmt_root(sum),
+                fmt_root(r.expected)
+            ), r));
+        }
+        crate::info!("interval {when}: read {} voter(s) from the network", lines.len());
+        let tx = conn.unchecked_transaction()?;
+        for l in &lines {
+            tx.execute(
                 "INSERT INTO lines(start_s, address, expected, credited) VALUES(?1,?2,?3,?4)
                  ON CONFLICT(start_s, address) DO UPDATE SET expected=excluded.expected, credited=excluded.credited",
-                params![r.start_s, a, l.expected.to_string(), l.credited.to_string()],
+                params![r.start_s, l.address, l.expected.to_string(), l.credited.to_string()],
             )?;
-            let f = found.entry(r.start_s).or_default();
-            f.0 += l.expected;
-            f.1 += 1;
             if l.expected > l.credited {
-                *plan.due.entry(a.clone()).or_default().entry(r.start_s).or_default() += l.expected - l.credited;
+                plan.due.entry(l.address.clone()).or_default().insert(r.start_s, l.expected - l.credited);
             }
         }
-    }
-    for r in &mut open {
-        let (sum, n) = found.get(&r.start_s).copied().unwrap_or((0, 0));
-        r.voters = n;
-        if sum < r.expected {
-            r.note = Some(format!("{} ROOT is expected for voters root-tbw does not know", fmt_root(r.expected - sum)));
-            crate::warn!("interval {}: {}; their votes are re-read", fmt_time(me.ms(r.start_s)), r.note.as_deref().unwrap_or(""));
-            db::set(conn, "last_vote_height", "0")?;
-        }
-        if sum > r.owed {
-            bail!("interval {}: the voters' expected shares add up to more than is owed; nothing paid", fmt_time(me.ms(r.start_s)));
-        }
-        db::save_interval(conn, r)?;
+        r.voters = lines.len() as i64;
+        r.note = None;
+        db::save_interval(&tx, r)?;
+        tx.commit()?;
         plan.intervals.push(r.start_s);
         // the keep: pool minus owed, once per interval, when the payout address is the validator account
         if !cfg.keep_address.is_empty() && !r.keep_paid && r.payout == me.address && r.pool > r.owed {
@@ -584,8 +570,13 @@ mod tests {
         db::open(&dir.join("t.db")).unwrap()
     }
 
-    /// A canned indexer: answers /network/list and /validator/sharing (with or without a voter).
+    /// A canned indexer: answers /network/list, /validator/sharing and /validator/sharing/voters (two
+    /// voters a page).
     fn mock(credited: [&'static str; 3]) -> String {
+        mock_expecting(credited, "1064000000000000000")
+    }
+
+    fn mock_expecting(credited: [&'static str; 3], expected: &'static str) -> String {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/api", l.local_addr().unwrap());
@@ -610,20 +601,24 @@ mod tests {
                 let body: serde_json::Value = serde_json::from_str(&t[t.find("\r\n\r\n").unwrap() + 4..]).unwrap_or_default();
                 let voters = [("tice1x", "239400000000000000"), ("tice1y", "119700000000000000"), ("tice1z", "704900000000000000")];
                 let total_c: u128 = credited.iter().map(|c| c.parse::<u128>().unwrap()).sum();
-                let mut iv = serde_json::json!({
+                let iv = serde_json::json!({
                     "start_seconds": 1728000, "end_seconds": 1814400, "start_ms": 1728000000i64, "end_ms": 1814400000i64,
                     "state": "settling",
                     "terms": { "share_basis_points": 2000, "interval_days": 1, "payout_address": "tice1v" },
                     "pool": "5320000000000000000", "owed": "1064000000000000000",
-                    "expected": "1064000000000000000", "credited": total_c.to_string(), "snapshots": 4
+                    "expected": expected, "credited": total_c.to_string(), "snapshots": 4
                 });
-                if let Some(v) = body.get("voter").and_then(|v| v.as_str()) {
-                    let i = voters.iter().position(|x| x.0 == v);
-                    let (e, cr) = i.map(|i| (voters[i].1, credited[i])).unwrap_or(("0", "0"));
-                    iv["voter"] = serde_json::json!({ "expected": e, "credited": cr, "shortfall": "0" });
-                }
                 let out = if path.ends_with("/network/list") {
                     serde_json::json!({ "network_identifiers": [{ "blockchain": "iceroot", "network": "devnet" }] })
+                } else if path.ends_with("/validator/sharing/voters") {
+                    assert_eq!(body["start_seconds"], 1728000);
+                    let from = body["after"].as_str().map_or(0, |a| voters.iter().position(|x| x.0 == a).unwrap() + 1);
+                    let rows: Vec<_> = voters.iter().zip(credited).skip(from).take(2).map(|(v, c)| serde_json::json!({ "address": v.0, "expected": v.1, "credited": c, "shortfall": "0" })).collect();
+                    let mut o = serde_json::json!({ "block_identifier": { "index": 500, "hash": "h" }, "interval": iv, "voters": rows, "voter_count": 3, "total_count": 3 });
+                    if from + 2 < voters.len() {
+                        o["next_after"] = serde_json::json!(voters[from + 1].0);
+                    }
+                    o
                 } else {
                     serde_json::json!({ "block_identifier": { "index": 500, "hash": "h" }, "intervals": [iv], "total_count": 1 })
                 };
@@ -641,10 +636,8 @@ mod tests {
     fn setup(c: &Connection) -> Vec<IntervalRow> {
         db::set(c, "settle_after_s", "0").unwrap();
         c.execute("INSERT INTO terms VALUES(1,'t',0,86400,2000,1,'tice1v')", []).unwrap();
-        for a in ["tice1x", "tice1y", "tice1z"] {
-            c.execute("INSERT INTO voters VALUES(?1, 0, NULL, 1)", params![a]).unwrap();
-        }
-        // a voter that left before the interval: never asked about
+        // the network's list decides who is paid: root-tbw knows one of the three voters, and one that left
+        c.execute("INSERT INTO voters VALUES('tice1x', 0, NULL, 1)", []).unwrap();
         c.execute("INSERT INTO voters VALUES('tice1gone', 0, 1000, 1)", []).unwrap();
         // interval 20 of the spec example, 10 minutes after it ended
         let due = refresh_intervals(&cfg(), c, &me0(), 1_814_400 + 600).unwrap();
@@ -665,8 +658,8 @@ mod tests {
         assert_eq!(p.voter_total("tice1y"), 19_700_000_000_000_000);
         assert_eq!(p.voter_total("tice1z"), 704_900_000_000_000_000);
         assert_eq!(p.total_due(), 1_064_000_000_000_000_000 - 339_400_000_000_000_000);
-        // only the candidates were asked: 1 interval read + 3 voters (+ the network name)
-        assert_eq!(api.requests, 5);
+        // the network name, the intervals, and two pages of voters
+        assert_eq!(api.requests, 4);
         let r = db::interval(&c, 1_728_000).unwrap().unwrap();
         assert_eq!((r.pool, r.owed, r.voters, r.status.as_str()), (5_320_000_000_000_000_000, 1_064_000_000_000_000_000, 3, "waiting"));
         // min_amount leaves Y out as dust
@@ -674,6 +667,34 @@ mod tests {
         cf.min_amount = 20_000_000_000_000_000;
         let p = plan(&cf, &mut api, &c, &me0(), &due).unwrap();
         assert_eq!((p.voter_total("tice1y"), p.dust.len()), (0, 1));
+    }
+
+    #[test]
+    fn plan_refuses_a_voter_list_that_is_not_the_whole_interval() {
+        // the list adds up to 1.064 ROOT, the interval says 1.063
+        let url = mock_expecting(["0", "0", "0"], "1063000000000000000");
+        let c = conn();
+        let due = setup(&c);
+        let e = plan(&cfg(), &mut Api::new(&url, &url, 0), &c, &me0(), &due).unwrap_err().to_string();
+        assert!(e.contains("3 voter(s) with 1.064 ROOT expected, its total is 1.063 ROOT; nothing paid"), "{e}");
+        assert!(db::interval(&c, 1_728_000).unwrap().unwrap().note.is_some());
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM lines", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// ROOT_TBW_VALIDATOR=name cargo test live_voter_list -- --ignored --nocapture
+    #[test]
+    #[ignore = "asks the public testnet indexer"]
+    fn live_voter_list() {
+        let relay = "https://api-testnet.iceroot.com/api";
+        let name = std::env::var("ROOT_TBW_VALIDATOR").unwrap();
+        let mut api = Api::new(relay, &crate::api::default_indexer(relay).unwrap(), 240);
+        let chain = api.chain().unwrap();
+        let m = api.sharing(&name, 1).unwrap().remove(0);
+        let before = api.requests;
+        let l = api.sharing_voters(&name, m.start_ms / 1000 - chain.epoch_unix).unwrap();
+        println!("{} voters in {} requests", l.len(), api.requests - before);
+        assert_eq!(l.iter().map(|x| x.expected).sum::<u128>(), m.expected);
+        assert_eq!(l.iter().map(|x| x.credited).sum::<u128>(), m.credited);
     }
 
     fn add_blocks(c: &Connection, payouts: &[(i64, i64, u128)]) {

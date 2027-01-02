@@ -82,8 +82,9 @@ See [DESIGN.md](DESIGN.md). In short, for each interval of your terms:
 2. It reads the interval from `/validator/sharing`: pool, owed, expected and credited. Nothing
    is paid unless the terms match the declaration, owed is the declared share of the pool, and
    the pool equals the sum of your forged blocks' forger payouts in the interval.
-3. It reads each voter's line (expected, credited) for the accounts that voted for you during the
-   interval.
+3. It reads every voter's line (expected, credited) from `/validator/sharing/voters`, 100 a
+   request, also for voters who have since moved their vote. The lines must add up to the
+   interval's total. Your indexer needs Heartwood 0.2.4 or later.
 4. It pays `expected − credited` to each voter from the payout address. It waits for
    confirmation and for the indexer to catch up, then checks again. It tops up at most twice.
 
